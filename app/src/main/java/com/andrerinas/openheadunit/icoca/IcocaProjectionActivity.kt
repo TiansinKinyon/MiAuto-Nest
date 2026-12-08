@@ -51,7 +51,17 @@ class IcocaProjectionActivity : AppCompatActivity() {
         val carLinkBack = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
                 if (bridge.state.value.phase == IcocaLinkState.Phase.Connected) {
-                    bridge.manager.sendCarKey(KeyCodeType.KEY_CODE_BACK)
+                    lifecycleScope.launch {
+                        val key = KeyCodeType.KEY_CODE_BACK
+                        if (bridge.manager.sendCarKey(key, true)) {
+                            try {
+                                // Match the down/up sequence of the other controller buttons.
+                                delay(32)
+                            } finally {
+                                bridge.manager.sendCarKey(key, false)
+                            }
+                        }
+                    }
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
