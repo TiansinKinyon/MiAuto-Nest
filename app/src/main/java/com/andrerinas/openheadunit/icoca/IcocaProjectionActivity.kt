@@ -9,6 +9,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -47,6 +48,18 @@ class IcocaProjectionActivity : AppCompatActivity() {
         hideSystemUi()
 
         bridge = App.provide(this).icocaBridge
+        val carLinkBack = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                if (bridge.state.value.phase == IcocaLinkState.Phase.Connected) {
+                    bridge.manager.sendCarKey(KeyCodeType.KEY_CODE_BACK)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, carLinkBack)
+        carLinkBack.isEnabled = bridge.state.value.phase == IcocaLinkState.Phase.Connected
         val view = findViewById<SurfaceView>(R.id.icoca_surface)
         surfaceView = view
         // The surface is only an output; every touch on it belongs to the phone. Keeping the view
@@ -90,8 +103,9 @@ class IcocaProjectionActivity : AppCompatActivity() {
                     }
                 }
                 bridge.state.collect { state ->
-                    findViewById<View>(R.id.icoca_hint)?.visibility =
-                        if (state.phase == IcocaLinkState.Phase.Connected) View.GONE else View.VISIBLE
+                    val connected = state.phase == IcocaLinkState.Phase.Connected
+                    carLinkBack.isEnabled = connected
+                    findViewById<View>(R.id.icoca_hint)?.visibility = if (connected) View.GONE else View.VISIBLE
                 }
             }
         }
@@ -154,7 +168,6 @@ class IcocaProjectionActivity : AppCompatActivity() {
         if (event.action != KeyEvent.ACTION_DOWN ||
             bridge.state.value.phase != IcocaLinkState.Phase.Connected) return super.dispatchKeyEvent(event)
         val key = when (event.keyCode) {
-            KeyEvent.KEYCODE_BACK -> KeyCodeType.KEY_CODE_BACK
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> KeyCodeType.KEY_CODE_DPAD_CENTER
             KeyEvent.KEYCODE_DPAD_LEFT -> KeyCodeType.KEY_CODE_DPAD_LEFT
             KeyEvent.KEYCODE_DPAD_RIGHT -> KeyCodeType.KEY_CODE_DPAD_RIGHT
