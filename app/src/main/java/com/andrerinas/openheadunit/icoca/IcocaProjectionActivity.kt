@@ -17,6 +17,7 @@ import com.andrerinas.openheadunit.R
 import com.andrerinas.openheadunit.connection.IcocaBridge
 import com.andrerinas.openheadunit.connection.IcocaLinkState
 import com.andrerinas.openheadunit.utils.AppLog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -78,17 +79,14 @@ class IcocaProjectionActivity : AppCompatActivity() {
             }
         )
 
-        findViewById<View>(R.id.icoca_disconnect).setOnClickListener {
-            AppLog.i("ICCOA projection: disconnect tapped")
-            // Drop the session but keep advertising: the standby screen goes straight back to
-            // "waiting for phone" and a fresh pairing code, instead of a dead link that needs an
-            // app restart to recover.
-            bridge.disconnectSession()
-            finish()
-        }
-
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    while (true) {
+                        HyperCarService.captureCluster(view)
+                        delay(750)
+                    }
+                }
                 bridge.state.collect { state ->
                     findViewById<View>(R.id.icoca_hint)?.visibility =
                         if (state.phase == IcocaLinkState.Phase.Connected) View.GONE else View.VISIBLE

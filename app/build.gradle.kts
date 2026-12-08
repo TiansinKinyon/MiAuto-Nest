@@ -178,6 +178,9 @@ android {
 
     buildTypes {
         getByName("release") {
+            if (providers.gradleProperty("miauto.localPreview").orNull == "true") {
+                applicationIdSuffix = ".preview"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -346,14 +349,14 @@ val sdkDex = file("libs/icar-sdk.dex")
 val sdkDexBytes: ByteArray = if (sdkDex.exists()) sdkDex.readBytes() else ByteArray(0)
 val iccoaSdkHome = (System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT"))
     ?.let { file(it) }
-    ?: file("C:/Users/Administrator/AppData/Local/Android/Sdk")
-val iccoaBuildToolsDir = iccoaSdkHome.resolve("build-tools").listFiles()
+    ?: rootProject.file("local.properties").takeIf { it.isFile }?.let { local ->
+        Properties().apply { local.inputStream().use(::load) }.getProperty("sdk.dir")?.let(::file)
+    }
+val iccoaZipalignName = if (System.getProperty("os.name").startsWith("Windows")) "zipalign.exe" else "zipalign"
+val iccoaBuildToolsDir = iccoaSdkHome?.resolve("build-tools")?.listFiles()
     ?.filter { it.isDirectory }
-    ?.filter { it.resolve("zipalign").exists() && it.resolve("lib/apksigner.jar").exists() }
+    ?.filter { it.resolve(iccoaZipalignName).isFile && it.resolve("lib/apksigner.jar").isFile }
     ?.maxByOrNull { it.name }
-    ?: iccoaSdkHome.resolve("build-tools/34.0.0")
-val iccoaZipalign = iccoaBuildToolsDir.resolve("zipalign")
-val iccoaApksignerJar = iccoaBuildToolsDir.resolve("lib/apksigner.jar")
 val iccoaDebugKeystore = file(System.getProperty("user.home")).resolve(".android/debug.keystore")
 
 val injectIccoaDex = tasks.register("injectIccoaDex") {
@@ -361,8 +364,13 @@ val injectIccoaDex = tasks.register("injectIccoaDex") {
     description = "Appends the ICCOA CarLink SDK dex into the APKs and re-signs them"
     onlyIf { sdkDex.exists() }
     doLast {
-        val apkRoot = layout.buildDirectory.dir("outputs/apk").get().asFile
-        val apks = (apkRoot.listFiles() ?: emptyArray())
+        val buildTools = requireNotNull(iccoaBuildToolsDir) { "找不到带 zipalign 和 apksigner 的 Android SDK Build Tools" }
+        val iccoaZipalign = buildTools.resolve(iccoaZipalignName)
+        val iccoaApksignerJar = buildTools.resolve("lib/apksigner.jar")
+        val apkRoots = listOf("outputs/apk", "intermediates/apk").map {
+            layout.buildDirectory.dir(it).get().asFile
+        }
+        val apks = apkRoots.flatMap { it.listFiles().orEmpty().toList() }
             .filter { it.isDirectory }
             // debug *and* release: a release APK needs the SDK dex just as much, and
             // modifying the zip invalidates whatever AGP signed, so it is re-signed below.

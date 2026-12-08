@@ -77,3 +77,6 @@
 -keep class androidx.room.** { *; }
 -keep class androidx.room.util.** { *; }
 -keep class androidx.sqlite.db.** { *; }
+
+# HyperCar binds this component by its fully qualified name.
+-keepnames class com.andrerinas.openheadunit.icoca.HyperCarService

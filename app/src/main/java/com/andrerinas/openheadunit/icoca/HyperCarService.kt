@@ -1,0 +1,275 @@
+package com.andrerinas.openheadunit.icoca
+
+import android.app.Service
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.view.PixelCopy
+import android.view.SurfaceView
+import com.andrerinas.openheadunit.App
+import com.andrerinas.openheadunit.connection.IcocaLinkState
+import com.andrerinas.openheadunit.connection.NativeStack
+import com.ucar.vehiclesdk.UCarCommon.CallState
+import com.ucar.vehiclesdk.UCarCommon.KeyCodeType
+import io.github.hypercar.bridge.CarLinkBridge as Wire
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Bound for one CarPlay source session. Never exposes data to an arbitrary Binder caller. */
+class HyperCarService : Service() {
+    private val main = Handler(Looper.getMainLooper(), ::receive)
+    private val endpoint = Messenger(main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bridge by lazy { App.provide(this).icocaBridge }
+    private var peer: Messenger? = null
+    private var observer: Job? = null
+    private var death: IBinder.DeathRecipient? = null
+    private var night: Boolean? = null
+    private var audioTaken = false
+    private var micTimestampUs = 0L
+    private var copying = false
+
+    companion object {
+        private var active: HyperCarService? = null
+        internal fun captureCluster(view: SurfaceView) { active?.capture(view) }
+    }
+
+    private fun capture(view: SurfaceView) {
+        val client = peer ?: return
+        if (copying || bridge.navigation.value?.isNavigating != true ||
+            bridge.state.value.phase != IcocaLinkState.Phase.Connected ||
+            !view.holder.surface.isValid || view.width <= 0 || view.height <= 0) return
+        val scale = minOf(1f, 640f / view.width, 360f / view.height)
+        val bitmap = Bitmap.createBitmap((view.width * scale).toInt().coerceAtLeast(1),
+            (view.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        copying = true
+        try {
+            PixelCopy.request(view, bitmap, { result ->
+                if (result != PixelCopy.SUCCESS || peer !== client) {
+                    bitmap.recycle()
+                    copying = false
+                } else {
+                    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        try {
+                            val jpeg = withContext(Dispatchers.Default) {
+                                ByteArrayOutputStream().use {
+                                    if (bitmap.compress(Bitmap.CompressFormat.JPEG, 75, it) &&
+                                        it.size() in 1..Wire.MAX_ARTWORK) it.toByteArray() else null
+                                }
+                            }
+                            if (jpeg != null && peer === client && bridge.navigation.value?.isNavigating == true) {
+                                send(Wire.CLUSTER_FRAME, data = Bundle().apply { putByteArray("jpeg", jpeg) })
+                            }
+                        } finally {
+                            bitmap.recycle()
+                            copying = false
+                        }
+                    }
+                }
+            }, main)
+        } catch (_: IllegalArgumentException) {
+            bitmap.recycle()
+            copying = false
+        }
+    }
+    private val hyperCarUid by lazy {
+        runCatching { packageManager.getApplicationInfo(Wire.HYPERCAR, 0).uid }.getOrDefault(-1)
+    }
+
+    override fun onBind(intent: Intent): IBinder? {
+        if (NativeStack.missingLibraries(this).isNotEmpty() ||
+            runCatching { Class.forName("com.ucar.vehiclesdk.UCarAdapter", false, classLoader) }.isFailure) return null
+        return endpoint.binder
+    }
+
+    private fun receive(msg: Message): Boolean {
+        if (hyperCarUid < 0 || msg.sendingUid != hyperCarUid) return true
+        val reply = msg.replyTo ?: return true
+        if (msg.what == Wire.ATTACH && msg.arg1 == Wire.VERSION) {
+            attach(reply)
+            return true
+        }
+        if (peer?.binder != reply.binder) return true
+        val connected = bridge.state.value.phase == IcocaLinkState.Phase.Connected
+        when (msg.what) {
+            Wire.DETACH -> detach()
+            Wire.KEY -> if (connected) sendKey(msg.arg1)
+            Wire.AUDIO_TAKE -> {
+                audioTaken = msg.arg1 != 0
+                if (connected) bridge.manager.setCarAudioTaken(audioTaken)
+            }
+            Wire.NIGHT -> {
+                night = msg.arg1 != 0
+                if (connected) bridge.manager.setCarNightMode(msg.arg1 != 0)
+            }
+            Wire.MICROPHONE -> if (connected) {
+                if (msg.arg2 != 0) {
+                    micTimestampUs = 0L
+                } else if (bridge.recording.value && msg.arg1 in 8000..48000) {
+                    val data = msg.data.getByteArray("pcm")
+                    if (data != null && data.size in 2..Wire.MAX_PCM && data.size % 2 == 0) {
+                        val pcm = ShortArray(data.size / 2)
+                        ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
+                        bridge.manager.sendExternalMic(pcm, msg.arg1, micTimestampUs)
+                        micTimestampUs += pcm.size * 1_000_000L / msg.arg1
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun attach(client: Messenger) {
+        detach()
+        val recipient = IBinder.DeathRecipient { main.post { if (peer?.binder == client.binder) detach() } }
+        if (runCatching { client.binder.linkToDeath(recipient, 0) }.isFailure) return
+        peer = client
+        active = this
+        death = recipient
+        bridge.useExternalAudio(true)
+        send(Wire.READY, Wire.VERSION)
+        observer = scope.launch {
+            launch {
+                bridge.state.map { it.phase == IcocaLinkState.Phase.Connected }.distinctUntilChanged().collect { connected ->
+                    send(Wire.LINK, if (connected) 1 else 0)
+                    if (connected) {
+                        night?.let(bridge.manager::setCarNightMode)
+                        if (audioTaken) bridge.manager.setCarAudioTaken(true)
+                    } else {
+                        micTimestampUs = 0L
+                        send(Wire.NAVIGATION)
+                        send(Wire.MUSIC)
+                        send(Wire.RECORDING)
+                        send(Wire.CALL)
+                    }
+                }
+            }
+            launch {
+                bridge.navigation.collect { nav ->
+                    val navigating = nav?.isNavigating == true && bridge.state.value.phase == IcocaLinkState.Phase.Connected
+                    val data = Bundle()
+                    if (navigating && nav != null) {
+                        data.putString("instruction", nav.operation.orEmpty().ifBlank { nav.title1.orEmpty() }.take(128))
+                        data.putString("road", nav.where.orEmpty().take(128))
+                        data.putString("distance", nav.distance.orEmpty().take(32))
+                        data.putString("unit", nav.distanceUnit.orEmpty().take(16))
+                    }
+                    send(Wire.NAVIGATION, if (navigating) 1 else 0, data)
+                }
+            }
+            launch {
+                bridge.music.collect { music ->
+                    val data = Bundle()
+                    val available = music != null &&
+                        bridge.state.value.phase == IcocaLinkState.Phase.Connected
+                    if (available && music != null) {
+                        data.putString("title", music.title)
+                        data.putString("artist", music.artist)
+                        data.putString("album", music.album)
+                        data.putLong("duration", music.duration)
+                        data.putLong("elapsed", music.elapsed)
+                        data.putBoolean("playing", music.playing)
+                        data.putByteArray("artwork", music.cover)
+                    }
+                    send(Wire.MUSIC, if (available) 1 else 0, data)
+                }
+            }
+            launch {
+                bridge.call.collect { call ->
+                    val state = when (call?.state) {
+                        CallState.DIALING -> 1
+                        CallState.INCOMING -> 2
+                        CallState.ALERTING -> 3
+                        CallState.ACTIVE -> 4
+                        CallState.HOLDING -> 5
+                        else -> 0
+                    }
+                    val data = Bundle()
+                    if (state != 0 && call != null) {
+                        data.putString("number", call.number)
+                        data.putString("name", call.name)
+                    }
+                    send(Wire.CALL, state, data)
+                }
+            }
+            launch { bridge.recording.collect { send(Wire.RECORDING, if (it) 1 else 0) } }
+        }
+    }
+
+    private fun sendKey(usage: Int) {
+        val key = when (usage) {
+            0xb0020, 0xb0026 -> {
+                bridge.manager.sendCarCall(usage == 0xb0020)
+                return
+            }
+            0x31001 -> KeyCodeType.KEY_CODE_NAVI
+            0x31002 -> KeyCodeType.KEY_CODE_MEDIA
+            0x31003 -> KeyCodeType.KEY_CODE_TEL
+            0x30001 -> KeyCodeType.KEY_CODE_BACK
+            0x30002 -> KeyCodeType.KEY_CODE_DPAD_CENTER
+            0x30003 -> KeyCodeType.KEY_CODE_DPAD_LEFT
+            0x30004 -> KeyCodeType.KEY_CODE_DPAD_RIGHT
+            0x30005 -> KeyCodeType.KEY_CODE_DPAD_UP
+            0x30006 -> KeyCodeType.KEY_CODE_DPAD_DOWN
+            0x30007 -> KeyCodeType.KEY_CODE_PRE_FOCUS
+            0x30008 -> KeyCodeType.KEY_CODE_NEXT_FOCUS
+            0xb0, 0xb9 -> KeyCodeType.KEY_CODE_MEDIA_PLAY
+            0xb1, 0xb7 -> KeyCodeType.KEY_CODE_MEDIA_PAUSE
+            0xb5 -> KeyCodeType.KEY_CODE_MEDIA_NEXT
+            0xb6 -> KeyCodeType.KEY_CODE_MEDIA_PREVIOUS
+            0xcd -> if (bridge.music.value?.playing == true) KeyCodeType.KEY_CODE_MEDIA_PAUSE
+                else KeyCodeType.KEY_CODE_MEDIA_PLAY
+            0xe2 -> KeyCodeType.KEY_CODE_VOLUME_MUTE
+            0xcf -> KeyCodeType.KEY_CODE_VR_START
+            0x100cf -> KeyCodeType.KEY_CODE_VR_STOP
+            else -> return
+        }
+        bridge.manager.sendCarKey(key)
+    }
+
+    private fun send(what: Int, arg: Int = 0, data: Bundle = Bundle()) {
+        val client = peer ?: return
+        val msg = Message.obtain(null, what, arg, 0).apply { this.data = data }
+        if (runCatching { client.send(msg) }.isFailure) detach()
+    }
+
+    private fun detach() {
+        observer?.cancel()
+        observer = null
+        val client = peer ?: return
+        peer = null
+        if (active === this) active = null
+        death?.let { runCatching { client.binder.unlinkToDeath(it, 0) } }
+        death = null
+        night = null
+        audioTaken = false
+        micTimestampUs = 0L
+        bridge.useExternalAudio(false)
+    }
+
+    override fun onUnbind(intent: Intent): Boolean {
+        detach()
+        return false
+    }
+
+    override fun onDestroy() {
+        detach()
+        scope.cancel()
+        super.onDestroy()
+    }
+}

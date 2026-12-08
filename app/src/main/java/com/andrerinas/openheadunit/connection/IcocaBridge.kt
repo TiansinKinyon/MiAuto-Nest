@@ -51,6 +51,36 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     /** Latest navigation snapshot from the phone (ICCOA `NotifyNavigationInfo`). */
     val navigation: StateFlow<UCarCommon.NavigationInfo?> = _navigation.asStateFlow()
 
+    internal data class Music(
+        val title: String, val artist: String, val album: String,
+        val duration: Long, val elapsed: Long, val playing: Boolean, val cover: ByteArray?,
+    )
+
+    internal data class Call(val state: UCarCommon.CallState?, val number: String, val name: String)
+
+    internal val music = MutableStateFlow<Music?>(null)
+    internal val recording = MutableStateFlow(false)
+    internal val call = MutableStateFlow<Call?>(null)
+
+    override fun onMusic(info: UCarCommon.MusicInfo?) {
+        music.value = info?.takeIf { !it.isDestroyed && state.value.phase == Phase.Connected }?.let {
+            Music(it.title.orEmpty().take(192), it.artistName.orEmpty().take(192), it.albumName.orEmpty().take(192),
+                it.totalTimesMs, it.playingCurrentTimeMs.toLong(), it.isPlaying,
+                it.cover?.takeIf { bytes -> bytes.size in 1..io.github.hypercar.bridge.CarLinkBridge.MAX_ARTWORK }?.copyOf())
+        }
+    }
+
+    override fun onCall(info: UCarCommon.CallInfo?) {
+        call.value = info?.takeIf { state.value.phase == Phase.Connected }?.let {
+            Call(it.callState, it.number.orEmpty().take(64), it.name.orEmpty().take(128))
+        }
+    }
+    override fun onExternalRecording(format: UCarCommon.AudioFormat?) { recording.value = format != null }
+
+    internal fun useExternalAudio(enabled: Boolean) {
+        manager.setExternalAudio(enabled)
+    }
+
     private val appContext: Context = context.applicationContext
 
     /** The underlying SDK facade. Public so projection / navigation code can reach raw APIs. */
@@ -213,6 +243,12 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
      * non-pairing phase is what makes the code "refresh itself" across reconnects.
      */
     private fun updatePhase(phase: Phase) {
+        if (phase != Phase.Connected) {
+            _navigation.value = null
+            music.value = null
+            call.value = null
+            recording.value = false
+        }
         _state.update { current ->
             current.copy(
                 phase = phase,

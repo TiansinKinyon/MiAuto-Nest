@@ -20,6 +20,13 @@ Car+ 车联或 Jovi InCar 的手机配对 —— 小米 / OPPO / vivo 等皆可�
 
 ![车机待连时显示 6 位配对码](site/assets/connect.png)
 
+## 与 HyperCar 配合
+
+将带 ICCOA SDK 的 MiAuto 和支持桥接的 HyperCar 安装在同一台 Android 设备上。HyperCar 选择
+「MiAuto」画面来源并连接 CarPlay 后，从另一台兼容手机连接 MiAuto。两款应用通过本机的绑定服务交换
+仪表画面、转向提示、媒体与通话状态，并将车机触摸、按键、日夜模式和语音输入交给 MiAuto。投屏开始导航后，
+仪表可显示 ICCOA 投屏画面。导航播报与媒体分流取决于 Android 音频策略和车机配置。
+
 ## 0.1.4 更新内容
 
 - **安装冲突已修。** 不再声明继承自 DiAuto 派生包的 Android Auto 导航权限，已装同类应用的车机也能装上 MiAuto（#4）。

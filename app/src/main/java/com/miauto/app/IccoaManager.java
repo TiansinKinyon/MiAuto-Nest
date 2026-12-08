@@ -87,10 +87,80 @@ public class IccoaManager {
 
         /** 手机导航信息（POC-2 / BYD 仪表与 HUD 的数据源）。 */
         void onNavigation(UCarCommon.NavigationInfo info);
+        void onMusic(UCarCommon.MusicInfo info);
+        void onCall(UCarCommon.CallInfo info);
+        void onExternalRecording(UCarCommon.AudioFormat format);
     }
 
     private final Context appCtx;
     private final Listener listener;
+    private volatile boolean externalAudio;
+    private volatile boolean configuredExternalAudio;
+    private volatile UCarCommon.AudioFormat externalFormat;
+    private final com.ucar.vehiclesdk.ICarAudioRecorderListener externalRecorder =
+            new com.ucar.vehiclesdk.ICarAudioRecorderListener() {
+        @Override public void onStartRecorder(UCarCommon.AudioFormat format, boolean voice) {
+            externalFormat = externalAudio ? format : null;
+            listener.onExternalRecording(externalFormat);
+        }
+
+        @Override public void onStopRecorder() {
+            externalFormat = null;
+            listener.onExternalRecording(null);
+        }
+    };
+
+    public void setExternalAudio(boolean enabled) {
+        if (externalAudio == enabled) return;
+        externalAudio = enabled;
+        if (!enabled) externalRecorder.onStopRecorder();
+        if (sdkInitialized && configuredExternalAudio != enabled) {
+            main.post(() -> {
+                if (sdkInitialized && configuredExternalAudio != externalAudio) {
+                    deinitAdapter();
+                    start();
+                }
+            });
+        }
+    }
+
+    public boolean sendExternalMic(short[] pcm, int rate, long timestampUs) {
+        UCarCommon.AudioFormat format = externalFormat;
+        if (!externalAudio || format == null || !sdkReady) return false;
+        int target = format.getSampleRate();
+        if (rate <= 0 || target < 8000 || target > 48000
+                || format.getEncodingFormat() != android.media.AudioFormat.ENCODING_PCM_16BIT) return false;
+        int length = (int) ((long) pcm.length * target / rate);
+        if (length == 0) return false;
+        short[] output = pcm;
+        if (target != rate) {
+            output = new short[length];
+            for (int i = 0; i < length; i++) {
+                output[i] = pcm[(int) ((long) i * rate / target)];
+            }
+        }
+        return adapter.sendMicRecordData(output.length, output, timestampUs);
+    }
+
+    public boolean sendCarKey(UCarCommon.KeyCodeType key) {
+        return sdkReady && adapter.sendKeyEvent(UCarCommon.KeyEventActionType.KEY_EVENT_ACTION_PRESS, key, 0);
+    }
+
+    public boolean sendCarCall(boolean answer) {
+        return sdkReady && (answer ? adapter.notifyPickUpCall() : adapter.notifyHungUpCall());
+    }
+
+    public void setCarAudioTaken(boolean taken) {
+        if (!sdkReady) return;
+        if (taken) adapter.abandonAudioFocus();
+        else adapter.allowGainAudioFocus();
+    }
+
+    public void setCarNightMode(boolean night) {
+        if (sdkReady) adapter.notifySwitchDayOrNight(
+                night ? UCarCommon.DayNightMode.NIGHT_MODE : UCarCommon.DayNightMode.DAY_MODE);
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private UCarAdapter adapter = null;
@@ -437,6 +507,7 @@ public class IccoaManager {
             try {
                 adapter.unregisterCarConnectListener(connectListener);
                 adapter.unregisterPhoneDataListener(phoneDataListener);
+                adapter.unregisterAudioRecorderListener(externalRecorder);
             } catch (Throwable ignored) { }
             try { adapter.deInit(); } catch (Throwable t) { log("deInit 异常: " + t); }
         }
@@ -456,11 +527,16 @@ public class IccoaManager {
     }
 
     private void initSdk(UCarConfig config) {
-        boolean posted = adapter.init(appCtx, config, new ICarInitCallback() {
+        UCarAdapter initializing = adapter;
+        configuredExternalAudio = config.isUseCustomAudioRecord();
+        boolean posted = initializing.init(appCtx, config, new ICarInitCallback() {
             @Override
             public void onInitSuccess() {
+                if (adapter != initializing) return;
                 log("★ onInitSuccess()");
                 sdkReady = true;
+                if (configuredExternalAudio) safe("registerAudioRecorderListener",
+                        () -> initializing.registerAudioRecorderListener(externalRecorder));
                 sdkInitialized = true;   // ★ init-once 守门
                 main.post(() -> safe("doAdvertise", IccoaManager.this::doAdvertise));
                 main.post(IccoaManager.this::scheduleAutoRefresh);   // ★ 启动配对码看门狗
@@ -527,6 +603,7 @@ public class IccoaManager {
             try {
                 adapter.unregisterCarConnectListener(connectListener);
                 adapter.unregisterPhoneDataListener(phoneDataListener);
+                adapter.unregisterAudioRecorderListener(externalRecorder);
             } catch (Throwable ignored) { }
         }
         main.removeCallbacks(reAdvertiseRunnable);
@@ -753,8 +830,8 @@ public class IccoaManager {
             listener.onNavigation(info);
         }
 
-        @Override public void onMusicInfoReceived(String phoneId, UCarCommon.MusicInfo info) { }
-        @Override public void onCallInfoReceived(String phoneId, UCarCommon.CallInfo info) { }
+        @Override public void onMusicInfoReceived(String phoneId, UCarCommon.MusicInfo info) { listener.onMusic(info); }
+        @Override public void onCallInfoReceived(String phoneId, UCarCommon.CallInfo info) { listener.onCall(info); }
         @Override public void onPhoneStateInfoReceived(String phoneId, UCarCommon.PhoneStateInfo info) { }
         @Override public void onPOIReceived(String phoneId, UCarCommon.POIAddress poi) { }
         @Override public void onAudioFocusChanged(UCarCommon.AudioType type, int focus) { }
@@ -769,7 +846,21 @@ public class IccoaManager {
 
         @Override
         public UCarCommon.AudioAttributes getAudioAttributesByType(UCarCommon.AudioType type) {
-            return null;
+            if (!externalAudio || (type != UCarCommon.AudioType.STREAM_TTS
+                    && type != UCarCommon.AudioType.STREAM_AI_ASSISTANT)) return null;
+            android.media.AudioAttributes attributes = new android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            try {
+                // The vendor DEX has this public constructor. The checked-in compile stubs omit it.
+                return UCarCommon.AudioAttributes.class.getConstructor(
+                        android.media.AudioAttributes.class, int.class, int.class)
+                        .newInstance(attributes, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                                android.media.AudioManager.STREAM_MUSIC);
+            } catch (ReflectiveOperationException unavailable) {
+                return null;
+            }
         }
     };
 
@@ -891,7 +982,10 @@ public class IccoaManager {
                 .setSupportCamera(false)
                 .setSupportHevc(false)
                 .setSupportMic(true)
-                .setUseCustomAudioRecord(false)
+                .setUseCustomAudioRecord(externalAudio)
+                .setSupportBackKey(externalAudio)
+                .setSupportHomeKey(externalAudio)
+                .setSupportVoiceWaken(externalAudio)
                 .setSupportStereoRecord(false)
                 .setSupportLowLatencyDecodingMode(false)
                 .setSupportPOINav(false)
