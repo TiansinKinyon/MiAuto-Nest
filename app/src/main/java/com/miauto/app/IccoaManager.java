@@ -161,6 +161,41 @@ public class IccoaManager {
         return queued;
     }
 
+    private java.lang.reflect.Constructor<UCarCommon.GPSInfo> vehicleGpsConstructor;
+    private boolean vehicleGpsUnavailable;
+    private boolean vehicleGpsReported;
+
+    public void sendVehicleGps(double latitude, double longitude, double altitudeMeters,
+                               double speedMetersPerSecond, double headingDegrees,
+                               int satellitesUsed, long timestampMs) {
+        UCarAdapter current = adapter;
+        if (!sdkReady || !sessionActive || current == null || vehicleGpsUnavailable ||
+                !(latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180) ||
+                !Double.isFinite(altitudeMeters) || !(speedMetersPerSecond >= 0 && speedMetersPerSecond <= 120) ||
+                !(headingDegrees >= 0 && headingDegrees < 360) || satellitesUsed < 0 || satellitesUsed > 128 ||
+                timestampMs <= 0) return;
+        try {
+            if (vehicleGpsConstructor == null) {
+                // This constructor is public in the deployed SDK and absent from the compile stubs.
+                vehicleGpsConstructor = UCarCommon.GPSInfo.class.getConstructor(
+                        double.class, double.class, double.class, int.class, int.class, int.class,
+                        int.class, int.class, int.class, long.class);
+            }
+            int speedKmh = (int) Math.round(speedMetersPerSecond * 3.6);
+            int heading = (int) Math.round(headingDegrees) % 360;
+            // The receiver does not report antenna status, PDOP, or satellites in view.
+            UCarCommon.GPSInfo fix = vehicleGpsConstructor.newInstance(
+                    altitudeMeters, latitude, longitude, 0, 0, speedKmh, heading, satellitesUsed, 0, timestampMs);
+            if (current.sendGPSInfo(fix) && !vehicleGpsReported) {
+                vehicleGpsReported = true;
+                log("HyperCar vehicle GNSS accepted by ICCOA SDK");
+            }
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            vehicleGpsUnavailable = true;
+            log("HyperCar vehicle GNSS API unavailable: " + unavailable.getClass().getSimpleName());
+        }
+    }
+
     public boolean sendCarCall(boolean answer) {
         return sdkReady && (answer ? adapter.notifyPickUpCall() : adapter.notifyHungUpCall());
     }

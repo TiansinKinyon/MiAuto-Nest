@@ -20,8 +20,8 @@ import com.andrerinas.openheadunit.connection.IcocaBridge
 import com.andrerinas.openheadunit.connection.IcocaLinkState
 import com.andrerinas.openheadunit.utils.AppLog
 import com.ucar.vehiclesdk.UCarCommon.KeyCodeType
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 /**
  * Full-screen host for the ICCOA CarLink phone stream.
@@ -52,15 +52,7 @@ class IcocaProjectionActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (bridge.state.value.phase == IcocaLinkState.Phase.Connected) {
                     lifecycleScope.launch {
-                        val key = KeyCodeType.KEY_CODE_BACK
-                        if (bridge.manager.sendCarKey(key, true)) {
-                            try {
-                                // Match the down/up sequence of the other controller buttons.
-                                delay(32)
-                            } finally {
-                                bridge.manager.sendCarKey(key, false)
-                            }
-                        }
+                        bridge.manager.tapCarControllerKey(KeyCodeType.KEY_CODE_BACK)
                     }
                 } else {
                     isEnabled = false
