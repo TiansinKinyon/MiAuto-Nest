@@ -3,6 +3,7 @@ package com.andrerinas.openheadunit.icoca
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -17,6 +18,7 @@ import com.andrerinas.openheadunit.R
 import com.andrerinas.openheadunit.connection.IcocaBridge
 import com.andrerinas.openheadunit.connection.IcocaLinkState
 import com.andrerinas.openheadunit.utils.AppLog
+import com.ucar.vehiclesdk.UCarCommon.KeyCodeType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -141,6 +143,32 @@ class IcocaProjectionActivity : AppCompatActivity() {
         return sent
     }
 
+    private val forwardedKeys = mutableMapOf<Int, KeyCodeType>()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP) {
+            val key = forwardedKeys.remove(event.keyCode) ?: return super.dispatchKeyEvent(event)
+            bridge.manager.sendCarKey(key, false)
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN ||
+            bridge.state.value.phase != IcocaLinkState.Phase.Connected) return super.dispatchKeyEvent(event)
+        val key = when (event.keyCode) {
+            KeyEvent.KEYCODE_BACK -> KeyCodeType.KEY_CODE_BACK
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> KeyCodeType.KEY_CODE_DPAD_CENTER
+            KeyEvent.KEYCODE_DPAD_LEFT -> KeyCodeType.KEY_CODE_DPAD_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> KeyCodeType.KEY_CODE_DPAD_RIGHT
+            KeyEvent.KEYCODE_DPAD_UP -> KeyCodeType.KEY_CODE_DPAD_UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> KeyCodeType.KEY_CODE_DPAD_DOWN
+            KeyEvent.KEYCODE_TAB -> if (event.isShiftPressed) KeyCodeType.KEY_CODE_PRE_FOCUS
+                else KeyCodeType.KEY_CODE_NEXT_FOCUS
+            else -> return super.dispatchKeyEvent(event)
+        }
+        if (!bridge.manager.sendCarKey(key, true)) return super.dispatchKeyEvent(event)
+        forwardedKeys[event.keyCode] = key
+        return true
+    }
+
     override fun onStart() {
         super.onStart()
         isForeground = true
@@ -148,6 +176,8 @@ class IcocaProjectionActivity : AppCompatActivity() {
 
     override fun onStop() {
         isForeground = false
+        forwardedKeys.values.forEach { bridge.manager.sendCarKey(it, false) }
+        forwardedKeys.clear()
         super.onStop()
     }
 

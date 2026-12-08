@@ -235,8 +235,13 @@ class HyperCarService : Service() {
             0xcd -> if (bridge.music.value?.playing == true) KeyCodeType.KEY_CODE_MEDIA_PAUSE
                 else KeyCodeType.KEY_CODE_MEDIA_PLAY
             0xe2 -> KeyCodeType.KEY_CODE_VOLUME_MUTE
-            0xcf -> KeyCodeType.KEY_CODE_VR_START
-            0x100cf -> KeyCodeType.KEY_CODE_VR_STOP
+            0xcf, 0x100cf -> {
+                val start = usage == 0xcf
+                if (!bridge.manager.sendCarVoice(start)) {
+                    bridge.manager.sendCarKey(if (start) KeyCodeType.KEY_CODE_VR_START else KeyCodeType.KEY_CODE_VR_STOP)
+                }
+                return
+            }
             else -> return
         }
         bridge.manager.sendCarKey(key)

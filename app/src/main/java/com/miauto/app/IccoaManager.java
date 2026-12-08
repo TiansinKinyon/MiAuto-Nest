@@ -146,6 +146,21 @@ public class IccoaManager {
         return sdkReady && adapter.sendKeyEvent(UCarCommon.KeyEventActionType.KEY_EVENT_ACTION_PRESS, key, 0);
     }
 
+    public boolean sendCarKey(UCarCommon.KeyCodeType key, boolean down) {
+        return sdkReady && adapter.sendKeyEvent(down
+                ? UCarCommon.KeyEventActionType.KEY_EVENT_ACTION_DOWN
+                : UCarCommon.KeyEventActionType.KEY_EVENT_ACTION_UP, key, 0);
+    }
+
+    public boolean sendCarVoice(boolean start) {
+        if (!sdkReady) return false;
+        UCarCommon.VRCmdType command = start ? UCarCommon.VRCmdType.VR_CMD_VR_START
+                : UCarCommon.VRCmdType.VR_CMD_VR_STOP;
+        boolean queued = adapter.sendVRCMD(command, "steeringWheel");
+        log("HyperCar voice command start=" + start + " queued=" + queued);
+        return queued;
+    }
+
     public boolean sendCarCall(boolean answer) {
         return sdkReady && (answer ? adapter.notifyPickUpCall() : adapter.notifyHungUpCall());
     }
