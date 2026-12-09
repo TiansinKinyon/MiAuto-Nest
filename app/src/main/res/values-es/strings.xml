@@ -904,7 +904,7 @@
     <string name="setup_iccoa_name_invalid">Introduce de 1 a 20 caracteres (UTF-8 hasta 32 bytes)</string>
     <string name="setup_iccoa_band_label">Banda 5G (canal)</string>
     <string name="setup_iccoa_band_auto">Automático</string>
-    <string name="setup_iccoa_band_hint">El controlador P2P de esta unidad rechaza el canal 36/5180; Automático usa el 149. El SDK se reinicia al cambiar.</string>
+    <string name="setup_iccoa_band_hint">En modo Automático, el puente HyperCar prefiere el canal Wi-Fi actual si es compatible. En los demás casos se prioriza el 149. Cambiar esta opción reinicia CarLink.</string>
     <string name="setup_iccoa_saved">Guardado. Reiniciando CarLink…</string>
     <string name="setup_choose_connection">1 · Elige la conexión</string>
     <string name="setup_built_in_car_hotspot">Punto de acceso integrado del coche</string>

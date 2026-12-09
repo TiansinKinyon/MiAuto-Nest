@@ -276,24 +276,6 @@ public class IccoaManager {
     private static final String KEY_5G_CHANNEL = "iccoa-5g-channel";
     private static final String DEFAULT_CAR_NAME = "MiAutoCar";
 
-    /**
-     * 「自动」模式下向手机宣告的 5G 信道白名单。
-     *
-     * <p><b>必须排除 36/5180。</b> 部分手机的 Car+ 车联默认请求 5G 信道 36，而某设备的
-     * P2P 驱动不接受在 5180 MHz 建 GO：
-     * <pre>
-     * wpa_supplicant: P2P: The forced channel for GO (5180 MHz) is not supported for P2P uses
-     * </pre>
-     * 于是 {@code ISupplicantP2pIface.groupAdd} 直接失败，SDK 报 10003，重播多少次都一样。
-     *
-     * <p>ICCOA SDK 的 {@code WifiUtils.updateWifiChannelMaps()} 会用这份数组重建白名单，
-     * {@code selectChannel()} 发现手机请求的 36 不在白名单时，会退到白名单里最小的 5G 信道
-     * ——也就是这里的 149/5745 MHz。
-     *
-     * <p>用户在「连接设置」里选定单个信道后，{@link #allowed5gChannels()} 会只返回那一个。
-     */
-    private static final int[] DEFAULT_5G_CHANNELS = {149, 153, 157, 161, 165};
-
     /** 会话是否正在进行（已连接或已出画）。由连接回调维护，看门狗据此避让。 */
     private volatile boolean sessionActive = false;
 
@@ -930,17 +912,20 @@ public class IccoaManager {
         return value.length() > 20 ? value.substring(0, 20) : value;
     }
 
+    @SuppressWarnings("deprecation")
     private int[] allowed5gChannels() {
         int channel = settingsPrefs().getInt(KEY_5G_CHANNEL, 0);
-        if (channel >= 36 && channel <= 165) return new int[]{channel};
-        return DEFAULT_5G_CHANNELS;
-    }
-
-    private String channelSummary() {
-        int channel = settingsPrefs().getInt(KEY_5G_CHANNEL, 0);
-        return (channel >= 36 && channel <= 165)
-                ? String.valueOf(channel)
-                : "自动（149/153/157/161/165）";
+        int frequency = 0;
+        if (externalAudio && channel == 0 && android.os.Build.VERSION.SDK_INT >= 21) {
+            try {
+                android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
+                android.net.wifi.WifiInfo info = wifi == null ? null : wifi.getConnectionInfo();
+                if (info != null && info.getNetworkId() >= 0) frequency = info.getFrequency();
+            } catch (SecurityException unavailable) {
+                log("无法读取当前 Wi-Fi 信道，使用默认的直连信道列表");
+            }
+        }
+        return P2pChannelPolicy.preferredChannels(channel, frequency);
     }
 
     /**
@@ -1015,7 +1000,8 @@ public class IccoaManager {
 
         log("通道声明：P2P=true SoftAP=" + SUPPORT_SOFT_AP
                 + (SUPPORT_SOFT_AP ? "" : "（侧载 APK 拿不到热点权限，见 SUPPORT_SOFT_AP 注释）"));
-        log("车机名称：" + carName() + "；5G 信道：" + channelSummary());
+        int[] channels = allowed5gChannels();
+        log("车机名称：" + carName() + "；5G 信道：" + java.util.Arrays.toString(channels));
 
         return new UCarConfig.Builder()
                 .setCarBrMac(carId)                  // 必须恰好 6 字节
@@ -1028,7 +1014,8 @@ public class IccoaManager {
                 .setVideoDisplayHeight(vh)
                 .setSupportP2P(true)
                 .setSupportSoftAP(SUPPORT_SOFT_AP)
-                .setAllowed5gChannels(allowed5gChannels())
+                .setReconfigureWifi(false)
+                .setAllowed5gChannels(channels)
                 .setSupportCamera(false)
                 .setSupportHevc(false)
                 .setSupportMic(true)

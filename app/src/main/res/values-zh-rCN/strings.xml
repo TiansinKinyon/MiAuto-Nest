@@ -895,7 +895,7 @@
     <string name="setup_iccoa_name_invalid">请输入 1-20 个字符（UTF-8 不超过 32 字节）</string>
     <string name="setup_iccoa_band_label">5G 频段（信道）</string>
     <string name="setup_iccoa_band_auto">自动</string>
-    <string name="setup_iccoa_band_hint">本机 P2P 驱动不接受 36/5180；自动会使用 149。修改后 SDK 会重启。</string>
+    <string name="setup_iccoa_band_hint">桥接 HyperCar 时，自动优先使用当前 Wi-Fi 的受支持信道，否则优先使用 149。修改后 CarLink 会重启。</string>
     <string name="setup_iccoa_saved">已保存，正在重启 CarLink…</string>
     <string name="setup_choose_connection">1 · 选择连接方式</string>
     <string name="setup_built_in_car_hotspot">车载热点</string>

@@ -894,7 +894,7 @@
     <string name="setup_iccoa_name_invalid">أدخل من 1 إلى 20 حرفًا (UTF-8 حتى 32 بايتًا)</string>
     <string name="setup_iccoa_band_label">نطاق 5 جيجاهرتز (القناة)</string>
     <string name="setup_iccoa_band_auto">تلقائي</string>
-    <string name="setup_iccoa_band_hint">برنامج P2P في هذه الوحدة يرفض القناة 36/5180؛ الوضع التلقائي يستخدم 149. تتم إعادة تشغيل CarLink بعد التغيير.</string>
+    <string name="setup_iccoa_band_hint">يفضّل الوضع التلقائي قناة Wi-Fi الحالية أثناء استخدام HyperCar إذا كانت مدعومة. وفي الحالات الأخرى تكون الأولوية للقناة 149. يؤدي التغيير إلى إعادة تشغيل CarLink.</string>
     <string name="setup_iccoa_saved">تم الحفظ. جارٍ إعادة تشغيل CarLink…</string>
     <string name="setup_choose_connection">1 · اختر طريقة الاتصال</string>
     <string name="setup_built_in_car_hotspot">نقطة اتصال السيارة المدمجة</string>
