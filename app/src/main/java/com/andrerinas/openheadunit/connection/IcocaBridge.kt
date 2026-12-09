@@ -7,6 +7,7 @@ import com.andrerinas.openheadunit.connection.IcocaLinkState.Phase
 import com.andrerinas.openheadunit.utils.AppLog
 import com.miauto.app.IccoaManager
 import com.ucar.vehiclesdk.UCarCommon
+import io.github.hypercar.bridge.CarLinkBridge as Wire
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,19 +57,27 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     internal data class Music(
         val title: String, val artist: String, val album: String,
         val duration: Long, val elapsed: Long, val playing: Boolean, val cover: ByteArray?,
+        val composer: String, val favorite: Boolean,
     )
 
     internal data class Call(val state: UCarCommon.CallState?, val number: String, val name: String)
 
     internal val music = MutableStateFlow<Music?>(null)
-    internal val recording = MutableStateFlow(false)
+    /** Null between recorder sessions, true for an SDK voice/assistant recording. */
+    internal val recording = MutableStateFlow<Boolean?>(null)
     internal val call = MutableStateFlow<Call?>(null)
+    internal data class PhoneState(
+        val assistant: Boolean, val micInUse: Boolean, val voip: Boolean, val modemCall: UCarCommon.CallState?,
+    )
+    internal val phoneState = MutableStateFlow<PhoneState?>(null)
+    internal val audioFocus = MutableStateFlow<Map<Int, Int>>(emptyMap())
 
     override fun onMusic(info: UCarCommon.MusicInfo?) {
         music.value = info?.takeIf { !it.isDestroyed && state.value.phase == Phase.Connected }?.let {
             Music(it.title.orEmpty().take(192), it.artistName.orEmpty().take(192), it.albumName.orEmpty().take(192),
                 it.totalTimesMs, it.playingCurrentTimeMs.toLong(), it.isPlaying,
-                it.cover?.takeIf { bytes -> bytes.size in 1..io.github.hypercar.bridge.CarLinkBridge.MAX_ARTWORK }?.copyOf())
+                it.cover?.takeIf { bytes -> bytes.size in 1..Wire.MAX_ARTWORK }?.copyOf(),
+                it.composerName.orEmpty().take(192), it.isFavorite)
         }
     }
 
@@ -77,7 +86,29 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
             Call(it.callState, it.number.orEmpty().take(64), it.name.orEmpty().take(128))
         }
     }
-    override fun onExternalRecording(format: UCarCommon.AudioFormat?) { recording.value = format != null }
+    override fun onExternalRecording(format: UCarCommon.AudioFormat?, voice: Boolean) {
+        recording.value = voice.takeIf { format != null }
+    }
+
+    override fun onPhoneState(info: UCarCommon.PhoneStateInfo?) {
+        phoneState.value = info?.takeIf { state.value.phase == Phase.Connected }?.let {
+            PhoneState(it.isVoiceAssistantActive, it.isUseMicrophone, it.isVoipCall, it.modemCallState)
+        }
+    }
+
+    override fun onAudioFocus(type: UCarCommon.AudioType?, focus: Int) {
+        if (state.value.phase != Phase.Connected) return
+        val lane = when (type) {
+            UCarCommon.AudioType.STREAM_CAST_MUSIC -> Wire.MIAUTO_AUDIO_MEDIA
+            UCarCommon.AudioType.STREAM_TTS -> Wire.MIAUTO_AUDIO_NAVIGATION
+            UCarCommon.AudioType.STREAM_AI_ASSISTANT -> Wire.MIAUTO_AUDIO_ASSISTANT
+            UCarCommon.AudioType.STREAM_MODEM_CALL -> Wire.MIAUTO_AUDIO_MODEM_CALL
+            UCarCommon.AudioType.STREAM_IP_CALL -> Wire.MIAUTO_AUDIO_IP_CALL
+            UCarCommon.AudioType.STREAM_RING -> Wire.MIAUTO_AUDIO_RING
+            else -> return
+        }
+        audioFocus.update { it + (lane to focus) }
+    }
 
     internal fun useExternalAudio(enabled: Boolean) {
         manager.setExternalAudio(enabled)
@@ -250,7 +281,9 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
             _navigation.value = null
             music.value = null
             call.value = null
-            recording.value = false
+            recording.value = null
+            phoneState.value = null
+            audioFocus.value = emptyMap()
         }
         _state.update { current ->
             current.copy(

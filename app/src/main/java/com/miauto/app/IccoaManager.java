@@ -89,24 +89,27 @@ public class IccoaManager {
         void onNavigation(UCarCommon.NavigationInfo info);
         void onMusic(UCarCommon.MusicInfo info);
         void onCall(UCarCommon.CallInfo info);
-        void onExternalRecording(UCarCommon.AudioFormat format);
+        void onExternalRecording(UCarCommon.AudioFormat format, boolean voice);
+        void onPhoneState(UCarCommon.PhoneStateInfo info);
+        void onAudioFocus(UCarCommon.AudioType type, int focus);
     }
 
     private final Context appCtx;
     private final Listener listener;
     private volatile boolean externalAudio;
+    private volatile boolean separateAssistantAudio;
     private volatile boolean configuredExternalAudio;
     private volatile UCarCommon.AudioFormat externalFormat;
     private final com.ucar.vehiclesdk.ICarAudioRecorderListener externalRecorder =
             new com.ucar.vehiclesdk.ICarAudioRecorderListener() {
         @Override public void onStartRecorder(UCarCommon.AudioFormat format, boolean voice) {
             externalFormat = externalAudio ? format : null;
-            listener.onExternalRecording(externalFormat);
+            listener.onExternalRecording(externalFormat, voice);
         }
 
         @Override public void onStopRecorder() {
             externalFormat = null;
-            listener.onExternalRecording(null);
+            listener.onExternalRecording(null, false);
         }
     };
 
@@ -122,6 +125,10 @@ public class IccoaManager {
                 }
             });
         }
+    }
+
+    public void setSeparateAssistantAudio(boolean enabled) {
+        separateAssistantAudio = enabled;
     }
 
     public boolean sendExternalMic(short[] pcm, int rate, long timestampUs) {
@@ -864,9 +871,13 @@ public class IccoaManager {
 
         @Override public void onMusicInfoReceived(String phoneId, UCarCommon.MusicInfo info) { listener.onMusic(info); }
         @Override public void onCallInfoReceived(String phoneId, UCarCommon.CallInfo info) { listener.onCall(info); }
-        @Override public void onPhoneStateInfoReceived(String phoneId, UCarCommon.PhoneStateInfo info) { }
+        @Override public void onPhoneStateInfoReceived(String phoneId, UCarCommon.PhoneStateInfo info) {
+            listener.onPhoneState(info);
+        }
         @Override public void onPOIReceived(String phoneId, UCarCommon.POIAddress poi) { }
-        @Override public void onAudioFocusChanged(UCarCommon.AudioType type, int focus) { }
+        @Override public void onAudioFocusChanged(UCarCommon.AudioType type, int focus) {
+            listener.onAudioFocus(type, focus);
+        }
 
         @Override
         @SuppressWarnings("rawtypes")
@@ -881,7 +892,9 @@ public class IccoaManager {
             if (!externalAudio || (type != UCarCommon.AudioType.STREAM_TTS
                     && type != UCarCommon.AudioType.STREAM_AI_ASSISTANT)) return null;
             android.media.AudioAttributes attributes = new android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                    .setUsage(type == UCarCommon.AudioType.STREAM_AI_ASSISTANT && separateAssistantAudio
+                            ? android.media.AudioAttributes.USAGE_ASSISTANT
+                            : android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build();
             try {
