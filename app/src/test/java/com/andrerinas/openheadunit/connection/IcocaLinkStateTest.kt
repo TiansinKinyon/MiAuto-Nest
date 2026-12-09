@@ -15,6 +15,13 @@ import org.junit.Test
  * thrown away on the car side. These tests are the regression fence around that mistake.
  */
 class IcocaLinkStateTest {
+    @Test fun onlyConnectedGoToDesktopRequestsTheCarHome() {
+        assertTrue(IcocaLinkState.requestsCarHome(IcocaLinkState.PHONE_DESKTOP, -1, Phase.Connected))
+        assertFalse(IcocaLinkState.requestsCarHome(IcocaLinkState.PHONE_DESKTOP, -1, Phase.Pairing))
+        assertFalse(IcocaLinkState.requestsCarHome(IcocaLinkState.PHONE_DESKTOP, 0, Phase.Connected))
+        assertFalse(IcocaLinkState.requestsCarHome(IcocaLinkState.PHONE_FOREGROUND, -1, Phase.Connected))
+        assertFalse(IcocaLinkState.requestsCarHome(IcocaLinkState.WFD_STOPPED, -1, Phase.Connected))
+    }
 
     @Test
     fun stateCodesMatchTheSdkCallbacks() {

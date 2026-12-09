@@ -812,7 +812,7 @@ public class IccoaManager {
                 case ST_PHONE_DESKTOP:
                 case ST_PHONE_FOREGROUND:
                 default:
-                    // 手机侧的界面切换，与车机会话无关。
+                    // 转给上层处理界面切换，保留 ICCOA 会话与音频。
                     break;
             }
             notifyState(state, parameter);

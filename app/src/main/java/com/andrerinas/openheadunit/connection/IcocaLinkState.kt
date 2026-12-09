@@ -51,6 +51,10 @@ object IcocaLinkState {
     /** `onBackToForeground` */
     const val PHONE_FOREGROUND = 7
 
+    /** UCarAdapter's onGoToDesktop callback reports (6, -1) for the phone's return-to-car command. */
+    fun requestsCarHome(state: Int, parameter: Int, phase: Phase): Boolean =
+        state == PHONE_DESKTOP && parameter == -1 && phase == Phase.Connected
+
     /** Coarse connection phase shown to the driver. */
     enum class Phase {
         /** Not started, or stopped by the user. */

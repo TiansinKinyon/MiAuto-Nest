@@ -8,6 +8,7 @@ import com.andrerinas.openheadunit.utils.AppLog
 import com.miauto.app.IccoaManager
 import com.ucar.vehiclesdk.UCarCommon
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -45,6 +46,7 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
+    internal val returnToCar = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private val _navigation = MutableStateFlow<UCarCommon.NavigationInfo?>(null)
 
@@ -205,6 +207,7 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
     }
 
     override fun onConnectionStateChanged(state: Int, parameter: Int) {
+        if (IcocaLinkState.requestsCarHome(state, parameter, _state.value.phase)) returnToCar.tryEmit(Unit)
         val phase = IcocaLinkState.phaseFor(state, _state.value.phase)
         AppLog.i("ICCOA: connection state=$state parameter=$parameter -> $phase")
         _state.update { current ->

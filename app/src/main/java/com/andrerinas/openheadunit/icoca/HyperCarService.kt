@@ -107,7 +107,7 @@ class HyperCarService : Service() {
         if (hyperCarUid < 0 || msg.sendingUid != hyperCarUid) return true
         val reply = msg.replyTo ?: return true
         if (msg.what == Wire.ATTACH && msg.arg1 == Wire.VERSION) {
-            attach(reply)
+            attach(reply, msg.arg2 and Wire.CAP_RETURN_TO_CAR != 0)
             return true
         }
         if (peer?.binder != reply.binder) return true
@@ -141,7 +141,7 @@ class HyperCarService : Service() {
         return true
     }
 
-    private fun attach(client: Messenger) {
+    private fun attach(client: Messenger, returnToCarSupported: Boolean) {
         detach()
         val recipient = IBinder.DeathRecipient { main.post { if (peer?.binder == client.binder) detach() } }
         if (runCatching { client.binder.linkToDeath(recipient, 0) }.isFailure) return
@@ -151,6 +151,11 @@ class HyperCarService : Service() {
         bridge.useExternalAudio(true)
         send(Wire.READY, Wire.VERSION)
         observer = scope.launch {
+            if (returnToCarSupported) launch {
+                bridge.returnToCar.collect {
+                    if (bridge.state.value.phase == IcocaLinkState.Phase.Connected) send(Wire.RETURN_TO_CAR)
+                }
+            }
             launch {
                 bridge.state.map { it.phase == IcocaLinkState.Phase.Connected }.distinctUntilChanged().collect { connected ->
                     send(Wire.LINK, if (connected) 1 else 0)
