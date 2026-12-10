@@ -52,7 +52,7 @@ class IcocaProjectionActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (bridge.state.value.phase == IcocaLinkState.Phase.Connected) {
                     lifecycleScope.launch {
-                        bridge.manager.tapCarControllerKey(KeyCodeType.KEY_CODE_BACK)
+                        bridge.manager.tapCarKey(KeyCodeType.KEY_CODE_BACK)
                     }
                 } else {
                     isEnabled = false

@@ -307,11 +307,16 @@ class HyperCarService : Service() {
             }
             else -> return
         }
-        if (usage in 0x30001..0x30008) {
+        val needsKeyEdges = usage in 0x30001..0x30008 || when (key) {
+            KeyCodeType.KEY_CODE_MEDIA_PLAY, KeyCodeType.KEY_CODE_MEDIA_PAUSE,
+            KeyCodeType.KEY_CODE_MEDIA_NEXT, KeyCodeType.KEY_CODE_MEDIA_PREVIOUS -> true
+            else -> false
+        }
+        if (needsKeyEdges) {
             scope.launch(controllerSession) {
                 controllerKeys.withLock {
                     if (bridge.state.value.phase == IcocaLinkState.Phase.Connected) {
-                        bridge.manager.tapCarControllerKey(key)
+                        bridge.manager.tapCarKey(key)
                     }
                 }
             }
@@ -359,7 +364,7 @@ class HyperCarService : Service() {
     }
 }
 
-internal suspend fun com.miauto.app.IccoaManager.tapCarControllerKey(key: KeyCodeType) {
+internal suspend fun com.miauto.app.IccoaManager.tapCarKey(key: KeyCodeType) {
     if (!sendCarKey(key, true)) return
     try {
         delay(32)
