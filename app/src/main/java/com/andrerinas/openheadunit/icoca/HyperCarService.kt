@@ -23,6 +23,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -43,9 +45,10 @@ class HyperCarService : Service() {
     private var observer: Job? = null
     private var death: IBinder.DeathRecipient? = null
     private var night: Boolean? = null
-    private var audioTaken = false
+    private var audioTaken: Boolean? = null
     private var micTimestampUs = 0L
     private var copying = false
+    private var linkGeneration = 0L
     private val controllerKeys = Mutex()
     private var controllerSession = Job()
 
@@ -56,6 +59,7 @@ class HyperCarService : Service() {
 
     private fun capture(view: SurfaceView) {
         val client = peer ?: return
+        val generation = linkGeneration
         if (copying || bridge.navigation.value?.isNavigating != true ||
             bridge.state.value.phase != IcocaLinkState.Phase.Connected ||
             !view.holder.surface.isValid || view.width <= 0 || view.height <= 0) return
@@ -65,7 +69,7 @@ class HyperCarService : Service() {
         copying = true
         try {
             PixelCopy.request(view, bitmap, { result ->
-                if (result != PixelCopy.SUCCESS || peer !== client) {
+                if (result != PixelCopy.SUCCESS || peer !== client || generation != linkGeneration) {
                     bitmap.recycle()
                     copying = false
                 } else {
@@ -77,7 +81,8 @@ class HyperCarService : Service() {
                                         it.size() in 1..Wire.MAX_ARTWORK) it.toByteArray() else null
                                 }
                             }
-                            if (jpeg != null && peer === client && bridge.navigation.value?.isNavigating == true &&
+                            if (jpeg != null && peer === client && generation == linkGeneration &&
+                                bridge.navigation.value?.isNavigating == true &&
                                 bridge.state.value.phase == IcocaLinkState.Phase.Connected) {
                                 send(Wire.CLUSTER_FRAME, data = Bundle().apply { putByteArray("jpeg", jpeg) })
                             }
@@ -117,8 +122,9 @@ class HyperCarService : Service() {
             Wire.KEY -> if (connected) sendKey(msg.arg1)
             Wire.VEHICLE_GPS -> if (connected) sendVehicleGps(msg.data)
             Wire.AUDIO_TAKE -> {
-                audioTaken = msg.arg1 != 0
-                if (connected) bridge.manager.setCarAudioTaken(audioTaken)
+                val taken = msg.arg1 != 0
+                audioTaken = taken
+                if (connected) bridge.manager.setCarAudioTaken(taken)
             }
             Wire.NIGHT -> {
                 night = msg.arg1 != 0
@@ -130,7 +136,10 @@ class HyperCarService : Service() {
                     micTimestampUs = 0L
                 } else if (bridge.recording.value != null && msg.arg1 in 8000..48000) {
                     val data = msg.data.getByteArray("pcm")
-                    if (data != null && data.size in 2..Wire.MAX_PCM && data.size % 2 == 0) {
+                    val sentAt = msg.data.getLong("sentAtMs", Long.MIN_VALUE)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (data != null && data.size in 2..Wire.MAX_PCM && data.size % 2 == 0 &&
+                        sentAt in (now - 500)..now) {
                         val pcm = ShortArray(data.size / 2)
                         ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm)
                         bridge.manager.sendExternalMic(pcm, msg.arg1, micTimestampUs)
@@ -151,6 +160,7 @@ class HyperCarService : Service() {
         death = recipient
         bridge.useExternalAudio(true)
         send(Wire.READY, Wire.VERSION)
+        val linked = MutableStateFlow(false)
         observer = scope.launch {
             if (capabilities and Wire.CAP_RETURN_TO_CAR != 0) launch {
                 bridge.returnToCar.collect {
@@ -159,10 +169,12 @@ class HyperCarService : Service() {
             }
             launch {
                 bridge.state.map { it.phase == IcocaLinkState.Phase.Connected }.distinctUntilChanged().collect { connected ->
+                    linkGeneration++
                     send(Wire.LINK, if (connected) 1 else 0)
+                    linked.value = connected
                     if (connected) {
                         night?.let(bridge.manager::setCarNightMode)
-                        if (audioTaken) bridge.manager.setCarAudioTaken(true)
+                        audioTaken?.let(bridge.manager::setCarAudioTaken)
                     } else {
                         resetControllerSession()
                         micTimestampUs = 0L
@@ -175,8 +187,10 @@ class HyperCarService : Service() {
                 }
             }
             launch {
-                bridge.navigation.collect { nav ->
-                    val navigating = nav?.isNavigating == true && bridge.state.value.phase == IcocaLinkState.Phase.Connected
+                combine(bridge.navigation, linked) { nav, connected ->
+                    nav.takeIf { connected }
+                }.collect { nav ->
+                    val navigating = nav?.isNavigating == true
                     val data = Bundle()
                     if (navigating && nav != null) {
                         data.putString("instruction", nav.operation.orEmpty().ifBlank { nav.title1.orEmpty() }.take(128))
@@ -189,10 +203,11 @@ class HyperCarService : Service() {
                 }
             }
             launch {
-                bridge.music.collect { music ->
+                combine(bridge.music, linked) { music, connected ->
+                    music.takeIf { connected }
+                }.collect { music ->
                     val data = Bundle()
-                    val available = music != null &&
-                        bridge.state.value.phase == IcocaLinkState.Phase.Connected
+                    val available = music != null
                     if (available && music != null) {
                         data.putString("title", music.title)
                         data.putString("artist", music.artist)
@@ -208,8 +223,10 @@ class HyperCarService : Service() {
                 }
             }
             launch {
-                bridge.call.collect { call ->
-                    val state = callStatus(call?.state.takeIf { bridge.state.value.phase == IcocaLinkState.Phase.Connected })
+                combine(bridge.call, linked) { call, connected ->
+                    call.takeIf { connected }
+                }.collect { call ->
+                    val state = callStatus(call?.state)
                     val data = Bundle()
                     if (state != 0 && call != null) {
                         data.putString("number", call.number)
@@ -219,8 +236,8 @@ class HyperCarService : Service() {
                 }
             }
             launch {
-                kotlinx.coroutines.flow.combine(bridge.recording, bridge.state) { recording, state ->
-                    recording.takeIf { state.phase == IcocaLinkState.Phase.Connected }
+                combine(bridge.recording, linked) { recording, connected ->
+                    recording.takeIf { connected }
                 }.distinctUntilChanged().collect { recording ->
                     if (recording == null) micTimestampUs = 0L
                     send(Wire.RECORDING, if (recording != null) 1 else 0)
@@ -228,8 +245,8 @@ class HyperCarService : Service() {
             }
             if (capabilities and Wire.CAP_MIAUTO_STATE != 0) {
                 launch {
-                    kotlinx.coroutines.flow.combine(bridge.phoneState, bridge.recording, bridge.state) { phone, mic, state ->
-                        if (state.phase != IcocaLinkState.Phase.Connected) return@combine 0 to 0
+                    combine(bridge.phoneState, bridge.recording, linked) { phone, mic, connected ->
+                        if (!connected) return@combine 0 to 0
                         val flags = (if (phone?.assistant == true) Wire.MIAUTO_ASSISTANT_ACTIVE else 0) or
                             (if (phone?.micInUse == true) Wire.MIAUTO_PHONE_MIC_IN_USE else 0) or
                             (if (phone?.voip == true) Wire.MIAUTO_VOIP_CALL else 0) or
@@ -244,7 +261,9 @@ class HyperCarService : Service() {
                     }
                 }
                 launch {
-                    bridge.audioFocus.collect { focus ->
+                    combine(bridge.audioFocus, linked) { focus, connected ->
+                        if (connected) focus else emptyMap()
+                    }.collect { focus ->
                         send(Wire.MIAUTO_AUDIO_FOCUS, data = Bundle().apply {
                             focus.forEach { (lane, change) -> putInt(lane.toString(), change) }
                         })
@@ -346,7 +365,7 @@ class HyperCarService : Service() {
         death?.let { runCatching { client.binder.unlinkToDeath(it, 0) } }
         death = null
         night = null
-        audioTaken = false
+        audioTaken = null
         micTimestampUs = 0L
         bridge.useExternalAudio(false)
         bridge.manager.setSeparateAssistantAudio(false)

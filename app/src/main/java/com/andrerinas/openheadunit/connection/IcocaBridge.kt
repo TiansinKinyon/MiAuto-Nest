@@ -237,9 +237,10 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
         _state.update { it.copy(lastLog = msg) }
     }
 
-    override fun onConnectionStateChanged(state: Int, parameter: Int) {
-        if (IcocaLinkState.requestsCarHome(state, parameter, _state.value.phase)) returnToCar.tryEmit(Unit)
-        val phase = IcocaLinkState.phaseFor(state, _state.value.phase)
+    @Synchronized override fun onConnectionStateChanged(state: Int, parameter: Int) {
+        val previous = _state.value.phase
+        if (IcocaLinkState.requestsCarHome(state, parameter, previous)) returnToCar.tryEmit(Unit)
+        val phase = IcocaLinkState.phaseFor(state, previous)
         AppLog.i("ICCOA: connection state=$state parameter=$parameter -> $phase")
         _state.update { current ->
             current.copy(
@@ -249,6 +250,7 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
                 pinCode = if (phase == Phase.Pairing) current.pinCode else null,
             )
         }
+        if (previous == Phase.Connected && phase != Phase.Connected) clearProjectionState()
     }
 
     override fun onPinCode(pinCode: String?, carDeviceName: String?) {
@@ -276,20 +278,22 @@ class IcocaBridge(context: Context) : IccoaManager.Listener {
      * the screen would invite the user to type a code that is already dead. Clearing on every
      * non-pairing phase is what makes the code "refresh itself" across reconnects.
      */
-    private fun updatePhase(phase: Phase) {
-        if (phase != Phase.Connected) {
-            _navigation.value = null
-            music.value = null
-            call.value = null
-            recording.value = null
-            phoneState.value = null
-            audioFocus.value = emptyMap()
-        }
+    private fun clearProjectionState() {
+        _navigation.value = null
+        music.value = null
+        call.value = null
+        recording.value = null
+        phoneState.value = null
+        audioFocus.value = emptyMap()
+    }
+
+    @Synchronized private fun updatePhase(phase: Phase) {
         _state.update { current ->
             current.copy(
                 phase = phase,
                 pinCode = if (phase == Phase.Pairing) current.pinCode else null,
             )
         }
+        if (phase != Phase.Connected) clearProjectionState()
     }
 }
